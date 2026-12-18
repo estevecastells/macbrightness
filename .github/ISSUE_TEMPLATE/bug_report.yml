@@ -1,0 +1,27 @@
+name: Bug report
+description: Something doesn't work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations: { required: true }
+  - type: input
+    id: setup
+    attributes:
+      label: Mac and macOS version
+      description: "`sysctl -n hw.model` and `sw_vers -productVersion`"
+      placeholder: Mac17,9 / 27.2
+    validations: { required: true }
+  - type: textarea
+    id: items
+    attributes:
+      label: The monitors involved
+      description: "Each monitor's make and model, how it is connected (USB-C, HDMI, a dock), and the output of `/Applications/MacBrightness.app/Contents/MacOS/MacBrightness --list`"
+      render: text
+  - type: textarea
+    id: log
+    attributes:
+      label: Relevant lines from ~/Library/Logs/macbrightness.log
+      render: text
