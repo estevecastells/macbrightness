@@ -9,7 +9,7 @@ public enum Screenshots {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let model = AppModel(preview: [Monitor(id: 2, name: "LG HDR 4K", hasDDC: true),
                                        Monitor(id: 3, name: "DELL U2720Q", hasDDC: true)],
-                             levels: [2: 0.73, 3: 0.4])
+                             levels: [2: 0.73, 3: -0.30])
         for (name, appearance) in [("panel-light", NSAppearance.Name.aqua), ("panel-dark", .darkAqua)] {
             let host = NSHostingView(rootView: MenuContent(model: model))
             host.appearance = NSAppearance(named: appearance)

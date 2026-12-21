@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import MacBrightnessKit
 
 /// The brightness level, shown for a moment near the top right of the display it belongs to, where
 /// macOS shows its own.
@@ -67,26 +68,55 @@ final class HUDModel {
     var level = 0.0
 }
 
+@MainActor
 struct HUDView: View {
     let model: HUDModel
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: model.level < 0.34 ? "sun.min.fill" : "sun.max.fill")
+            Image(systemName: iconName)
                 .font(.system(size: 16, weight: .semibold))
                 .frame(width: 20)
             GeometryReader { geometry in
+                let width = geometry.size.width
+                let zeroX = width * Brightness.zeroPosition
+                let fillX = width * Brightness.normalizedPosition(for: model.level)
                 ZStack(alignment: .leading) {
-                    Capsule().fill(.primary.opacity(0.18))
-                    Capsule().fill(.primary).frame(width: max(6, geometry.size.width * model.level))
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(.primary.opacity(0.18))
+                        // Sub-zero segment (software dimming): softer fill up to 0 % or the current level.
+                        Rectangle()
+                            .fill(.primary.opacity(model.level < 0 ? 0.55 : 0.35))
+                            .frame(width: max(6, min(fillX, zeroX)))
+                        // Hardware DDC segment (0...100 %): full primary fill from 0 % upward.
+                        if model.level > 0 {
+                            Rectangle()
+                                .fill(.primary)
+                                .frame(width: max(0, fillX - zeroX))
+                                .offset(x: zeroX)
+                        }
+                    }
+                    .frame(height: 6)
+                    .clipShape(Capsule())
+                    // Subtle mark where hardware 0 % meets software dimming.
+                    Rectangle()
+                        .fill(.primary.opacity(0.5))
+                        .frame(width: 1, height: 10)
+                        .offset(x: zeroX - 0.5)
                 }
+                .frame(maxHeight: .infinity)
             }
-            .frame(height: 6)
-            Text("\(Int((model.level * 100).rounded()))")
+            .frame(height: 10)
+            Text(Brightness.formatNumber(model.level))
                 .font(.system(size: 13, weight: .medium)).monospacedDigit()
-                .frame(width: 28, alignment: .trailing)
+                .frame(width: 34, alignment: .trailing)
         }
         .padding(.horizontal, 16)
         .frame(maxHeight: .infinity)
+    }
+
+    private var iconName: String {
+        if model.level < 0 { return "moon.fill" }
+        return model.level < 0.34 ? "sun.min.fill" : "sun.max.fill"
     }
 }

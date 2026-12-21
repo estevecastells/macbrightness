@@ -68,16 +68,52 @@ do {
     check(two.isEmpty, "match: unknown channels aren't guessed between several displays")
 }
 
-// MARK: Steps
+// MARK: Steps and sub-zero dimming
 
 do {
     check(abs(Brightness.stepped(0.5, up: true, steps: 16) - 9.0 / 16) < 1e-9, "step: up one sixteenth")
     check(abs(Brightness.stepped(0.5, up: false, steps: 16) - 7.0 / 16) < 1e-9, "step: down one sixteenth")
     check(Brightness.stepped(1, up: true, steps: 16) == 1, "step: stays at the top")
-    check(Brightness.stepped(0, up: false, steps: 16) == 0, "step: stays at the bottom")
+    check(abs(Brightness.stepped(0, up: false, steps: 16) - (-1.0 / 16)) < 1e-9, "step: crosses 0 into software dimming")
+    check(Brightness.stepped(-1.0 / 16, up: true, steps: 16) == 0, "step: crosses back up to hardware 0")
+    check(Brightness.stepped(Brightness.minLevel, up: false, steps: 16) == Brightness.minLevel, "step: stays at the bottom")
+    check(abs(Brightness.stepped(Brightness.minLevel, up: true, steps: 16) - (-13.0 / 16)) < 1e-9, "step: steps back onto the grid from bottom")
     check(abs(Brightness.stepped(0.73, up: true, steps: 16) - 12.0 / 16) < 1e-9, "step: off the grid, up to the next mark")
     check(abs(Brightness.stepped(0.73, up: false, steps: 16) - 11.0 / 16) < 1e-9, "step: off the grid, down to the last mark")
+    check(abs(Brightness.stepped(-0.10, up: true, steps: 16) - (-1.0 / 16)) < 1e-9, "step: off the grid below 0, up")
+    check(abs(Brightness.stepped(-0.10, up: false, steps: 16) - (-2.0 / 16)) < 1e-9, "step: off the grid below 0, down")
     check(abs(Brightness.stepped(0.5, up: true, steps: 64) - 33.0 / 64) < 1e-9, "step: fine steps")
+    check(abs(Brightness.stepped(0, up: false, steps: 64) - (-1.0 / 64)) < 1e-9, "step: fine step crosses 0")
+    check(Brightness.stepped(-1.0 / 64, up: true, steps: 64) == 0, "step: fine step crosses back to 0")
+
+    check(Brightness.clamp(1.5) == 1, "clamp: caps at 1")
+    check(Brightness.clamp(-1.0) == Brightness.minLevel, "clamp: floors at minLevel")
+    check(Brightness.clamp(-0.004) == 0, "clamp: tiny negative dust snaps to 0")
+    check(abs(Brightness.clamp(-1.0 / 64) - (-1.0 / 64)) < 1e-9, "clamp: keeps fine negative step")
+
+    check(Brightness.ddcFraction(for: 0.6) == 0.6 && Brightness.dimOpacity(for: 0.6) == 0, "split: positive is pure DDC")
+    check(Brightness.ddcFraction(for: 0) == 0 && Brightness.dimOpacity(for: 0) == 0, "split: zero is hardware 0 without overlay")
+    check(Brightness.ddcFraction(for: -0.4) == 0 && abs(Brightness.dimOpacity(for: -0.4) - 0.4) < 1e-9, "split: negative pins DDC to 0 and dims overlay")
+    check(abs(Brightness.dimOpacity(for: -1.0) - (-Brightness.minLevel)) < 1e-9, "split: overlay opacity never exceeds safety ceiling")
+
+    check(abs(Brightness.normalizedPosition(for: Brightness.minLevel) - 0) < 1e-9, "position: bottom is 0")
+    check(abs(Brightness.normalizedPosition(for: 0) - Brightness.zeroPosition) < 1e-9, "position: 0 matches zeroPosition")
+    check(abs(Brightness.normalizedPosition(for: 1) - 1) < 1e-9, "position: top is 1")
+
+    check(abs(Brightness.resolvedLevel(hardwareCurrent: 0, hardwareMax: 100, previousLevel: -0.4) - (-0.4)) < 1e-9,
+          "rescan: keeps sub-zero dimming when hardware still reads 0")
+    check(abs(Brightness.resolvedLevel(hardwareCurrent: 25, hardwareMax: 100, previousLevel: -0.4) - 0.25) < 1e-9,
+          "rescan: clears sub-zero dimming when monitor was raised via OSD")
+    check(Brightness.resolvedLevel(hardwareCurrent: 0, hardwareMax: 100, previousLevel: 0.2) == 0,
+          "rescan: hardware 0 stays 0 when previously positive")
+    check(Brightness.resolvedLevel(hardwareCurrent: 0, hardwareMax: 100, previousLevel: nil) == 0,
+          "rescan: hardware 0 on first scan is 0")
+
+    check(Brightness.formatPercent(0.73) == "73 %", "format: positive percent")
+    check(Brightness.formatPercent(0) == "0 %", "format: zero percent")
+    check(Brightness.formatPercent(-0.002) == "0 %", "format: near-zero negative never formats as -0")
+    check(Brightness.formatPercent(-0.35) == "−35 %", "format: negative percent uses minus sign")
+    check(Brightness.formatNumber(-0.85) == "−85", "format: negative HUD number")
 }
 
 // MARK: Brightness keys

@@ -9,7 +9,7 @@ MacBrightness is a small macOS menu bar app that sets external monitors' brightn
   - `BrightnessKeys.swift`: the event tap for the brightness keys (needs Accessibility).
   - `Updater.swift`: release check, Ed25519 signature and checksum verification. `MacBrightnessUI/Updates.swift` downloads and installs.
   - `Log.swift`.
-- `app/Sources/MacBrightnessUI/`: the app model (`AppModel.swift`), the menu bar panel (`MenuContent.swift`), the on-screen level (`LevelHUD.swift`) and `Screenshots.swift`.
+- `app/Sources/MacBrightnessUI/`: the app model (`AppModel.swift`), the menu bar panel (`MenuContent.swift`), the on-screen level (`LevelHUD.swift`), per-monitor sub-zero dimming (`DimOverlay.swift`) and `Screenshots.swift`.
 - `app/Sources/MacBrightness/`: the entry point, with `--list`, `--set <0-100>`, `--login-item-status` and `--remove-login-item`.
 - `app/Sources/KitChecks/`: checks for the DDC messages, display matching, steps and key parsing, run with `make check`.
 - `app/Sources/RenderScreenshots/`: renders `docs/images/panel-*.png` from the real view (`make screenshots`).

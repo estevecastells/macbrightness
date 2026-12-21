@@ -71,13 +71,26 @@ private struct MonitorRow: View {
                 Text(monitor.name).font(.callout.weight(.medium))
                 Spacer()
                 if let level = model.levels[monitor.id] {
-                    Text("\(Int((level * 100).rounded())) %").font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                    Text(Brightness.formatPercent(level)).font(.callout).monospacedDigit().foregroundStyle(.secondary)
                 }
             }
             if monitor.hasDDC {
                 HStack(spacing: 8) {
                     Image(systemName: "sun.min").foregroundStyle(.secondary)
-                    Slider(value: Binding(get: { model.levels[monitor.id] ?? 0 }, set: { model.setLevel(monitor.id, $0) }), in: 0...1)
+                    Slider(value: Binding(get: { model.levels[monitor.id] ?? 0 }, set: { model.setLevel(monitor.id, $0) }),
+                           in: Brightness.minLevel...Brightness.maxLevel)
+                        .background {
+                            GeometryReader { geometry in
+                                // Subtle tick where hardware DDC 0 % meets software dimming.
+                                let thumbInset: CGFloat = 10
+                                let trackWidth = max(0, geometry.size.width - thumbInset * 2)
+                                Capsule()
+                                    .fill(.secondary.opacity(0.45))
+                                    .frame(width: 1.5, height: 10)
+                                    .position(x: thumbInset + trackWidth * Brightness.zeroPosition, y: geometry.size.height / 2)
+                            }
+                            .allowsHitTesting(false)
+                        }
                     Image(systemName: "sun.max").foregroundStyle(.secondary)
                 }
             } else {

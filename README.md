@@ -37,7 +37,7 @@ macOS only sets the brightness of Apple's own displays. Most other monitors take
 
 ## What it does
 
-- **A slider per monitor** in the menu bar. It sets the monitor's real backlight, not a dimming overlay, so blacks stay black and you save power.
+- **A slider per monitor** in the menu bar. From `0 %` to `100 %` it sets the monitor's real backlight over DDC, so blacks stay black and you save power; dragging or pressing brightness down past `0 %` adds per-monitor software dimming down to `−85 %` for dark rooms (excluded from screenshots and screen sharing).
 - **The brightness keys** work on the monitor under the pointer, with the level shown in the top right corner like macOS's own. Hold Option-Shift for finer steps. On the Mac's own screen the keys stay with macOS.
 - **Several monitors**, each with its own level, matched to their DDC connection by make, model and serial number.
 - **Follows your setup:** it looks again when a monitor is plugged in or the Mac wakes up, and reads the level again when you open the menu, in case you changed it with the monitor's own buttons.
@@ -70,7 +70,7 @@ From the command line, `/Applications/MacBrightness.app/Contents/MacOS/MacBright
 
 ## How it works
 
-On Apple silicon, each external display has an `IOAVService` that carries I²C messages to the monitor. MacBrightness sends DDC/CI "get" and "set" messages for VCP code 0x10, the monitor's luminance, through it. The service is private IOKit API, looked up when the app starts, so a macOS without it turns the sliders off instead of crashing. Each message is checked before it is believed, and while you hold a key or drag a slider only the newest level is sent, so the monitor never falls behind.
+On Apple silicon, each external display has an `IOAVService` that carries I²C messages to the monitor. MacBrightness sends DDC/CI "get" and "set" messages for VCP code 0x10, the monitor's luminance, through it. The service is private IOKit API, looked up when the app starts, so a macOS without it turns the sliders off instead of crashing. Each message is checked before it is believed, and while you hold a key or drag a slider only the newest level is sent, so the monitor never falls behind. Below `0 %`, DDC stays at `0` and a click-through black window dims that display further (`sharingType = .none`, so screenshots and screen sharing stay at normal brightness); at `0 %` and above, no overlay window exists.
 
 The brightness keys reach macOS as key events with their own key codes (an Apple keyboard on macOS 27) or as "system defined" events (older versions, other keyboards). An event tap at the hardware level sees both first: on a monitor that answers DDC it changes the brightness and keeps the key from macOS; anywhere else it lets the key through.
 

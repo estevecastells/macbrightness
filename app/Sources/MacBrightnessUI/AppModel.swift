@@ -11,7 +11,7 @@ import MacBrightnessKit
 public final class AppModel {
     /// The external displays and whether each answers DDC.
     public private(set) var monitors: [Monitor] = []
-    /// Each monitor's brightness, 0...1.
+    /// Each monitor's brightness, `Brightness.minLevel...Brightness.maxLevel`.
     public private(set) var levels: [CGDirectDisplayID: Double] = [:]
     public private(set) var scanning = false
     private(set) var keysEnabled: Bool
@@ -25,6 +25,7 @@ public final class AppModel {
     private let brightness = Brightness()
     private let keys = BrightnessKeys()
     private let hud = LevelHUD()
+    private let overlay: DimOverlay?
     private let isPreview: Bool
     private var observers: [NSObjectProtocol] = []
     private var rescanTask: Task<Void, Never>?
@@ -38,6 +39,7 @@ public final class AppModel {
 
     public init() {
         isPreview = false
+        overlay = DimOverlay()
         keysEnabled = UserDefaults.standard.object(forKey: Self.keysEnabledKey) as? Bool ?? true
         Log.trim()
         Log.write("MacBrightness \(Updates.currentVersion) started")
@@ -56,6 +58,7 @@ public final class AppModel {
     /// A static model for README screenshots: no displays are touched.
     public init(preview monitors: [Monitor], levels: [CGDirectDisplayID: Double]) {
         isPreview = true
+        overlay = nil
         keysEnabled = true
         self.monitors = monitors
         self.levels = levels
@@ -80,6 +83,7 @@ public final class AppModel {
             guard let self else { return }
             self.monitors = found
             self.levels = levels
+            self.overlay?.sync(levels: levels)
             self.scanning = false
         }
     }
@@ -115,8 +119,9 @@ public final class AppModel {
 
     /// Set a monitor's brightness from the slider.
     func setLevel(_ display: CGDirectDisplayID, _ level: Double) {
-        brightness.set(display, to: level)
-        levels[display] = level
+        let applied = brightness.set(display, to: level)
+        levels[display] = applied
+        overlay?.set(display, opacity: Brightness.dimOpacity(for: applied))
     }
 
     private static func screenNames() -> [CGDirectDisplayID: String] {
@@ -185,6 +190,7 @@ public final class AppModel {
             return false
         }
         levels[id] = level
+        overlay?.set(id, opacity: Brightness.dimOpacity(for: level))
         hud.show(level: level, on: screen)
         keepingKey = true
         return true
