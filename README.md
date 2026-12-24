@@ -54,6 +54,13 @@ For the brightness keys, MacBrightness asks for **Accessibility** in **System Se
 
 **Uninstall:** quit MacBrightness from its menu and move the app to the Trash. From a clone of this repository, `make uninstall` does both and also removes the login item.
 
+### Homebrew
+
+```sh
+brew tap estevecastells/tap
+brew install --cask --no-quarantine estevecastells/tap/macbrightness
+```
+
 ### From source
 
 You need the Xcode Command Line Tools (Swift 5.10 or later).
@@ -90,6 +97,8 @@ The brightness keys reach macOS as key events with their own key codes (an Apple
 - **[WebcamBright](https://github.com/estevecastells/webcam-bright)** — Auto exposure for your face instead of the window behind you on USB webcams
 - **[MacDetour](https://github.com/estevecastells/macdetour)** — Menu bar switch that routes only blocked IPs through your own SSH tunnel
 - **[Vroom](https://github.com/estevecastells/vroom)** — Record screen, camera and mic to your own Cloudflare R2 with instant share links (Loom alternative)
+
+Install any of these via Homebrew: `brew tap estevecastells/tap` ([homebrew-tap](https://github.com/estevecastells/homebrew-tap)).
 
 ## License
 
