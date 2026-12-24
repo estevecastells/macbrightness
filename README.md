@@ -82,6 +82,15 @@ The brightness keys reach macOS as key events with their own key codes (an Apple
 - **Some monitors take a moment** to apply a change, and a few drop a message now and then; MacBrightness reads the level again when you open its menu.
 - **Another app doing DDC at the same time**, such as BetterDisplay, MonitorControl or Lunar, can answer in the middle of MacBrightness's messages. Quit the other one.
 
+## More open-source macOS apps
+
+- **[MenuNest](https://github.com/estevecastells/menunest)** — Group macOS menu bar icons in a dropdown bar below the notch (Bartender / Ice alternative)
+- **[MacDimScreen](https://github.com/estevecastells/macdimscreen)** — Warm and dim your Mac screen after sunset, including on M5 Macs (f.lux alternative)
+- **[MacFanOptimizer](https://github.com/estevecastells/macfanoptimizer)** — Automatic, temperature-driven fan control for Apple Silicon MacBooks (Macs Fan Control alternative)
+- **[WebcamBright](https://github.com/estevecastells/webcam-bright)** — Auto exposure for your face instead of the window behind you on USB webcams
+- **[MacDetour](https://github.com/estevecastells/macdetour)** — Menu bar switch that routes only blocked IPs through your own SSH tunnel
+- **[Vroom](https://github.com/estevecastells/vroom)** — Record screen, camera and mic to your own Cloudflare R2 with instant share links (Loom alternative)
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
