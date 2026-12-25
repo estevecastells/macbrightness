@@ -48,6 +48,19 @@ public enum Monitors {
         return ids.prefix(Int(count)).contains { CGDisplayIsBuiltin($0) != 0 }
     }
 
+    /// Find the index of the screen frame containing `point`. Prefers standard half-open
+    /// containment (`min <= coord < max`) so shared display borders resolve unambiguously, and
+    /// falls back to closed bounds (`min <= coord <= max`) when the pointer sits on an outer top
+    /// or right screen edge.
+    public static func screenIndex(at point: CGPoint, in frames: [CGRect]) -> Int? {
+        if let exact = frames.firstIndex(where: { $0.contains(point) }) {
+            return exact
+        }
+        return frames.firstIndex {
+            point.x >= $0.minX && point.x <= $0.maxX && point.y >= $0.minY && point.y <= $0.maxY
+        }
+    }
+
     /// Pair displays with DDC channels by the monitor's EDID: vendor and product first, then the
     /// serial number to tell two of the same model apart. With one display and one channel left
     /// over, they go together (some monitors report no usable EDID ids). Returns, for each

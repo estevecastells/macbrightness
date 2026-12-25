@@ -31,8 +31,9 @@ public final class AppModel {
     private var rescanTask: Task<Void, Never>?
     private var rescanGeneration: UInt64 = 0
     private var accessWatch: Task<Void, Never>?
-    /// Whether the last brightness key down was kept from macOS, so its key up is too.
-    private var keepingKey = false
+    /// Directions (`true` = brighter, `false` = darker) whose key down was kept from macOS, so
+    /// each matching key up is kept too even if both keys overlap or modifiers change.
+    private var keptKeys: Set<Bool> = []
 
     private static let keysEnabledKey = "brightnessKeys"
     private static let keysPromptedKey = "brightnessKeysPrompted"
@@ -170,6 +171,7 @@ public final class AppModel {
     private func stopKeys() {
         accessWatch?.cancel()
         keys.stop()
+        keptKeys.removeAll()
         keysNeedAccess = false
         Log.write("brightness keys off")
     }
@@ -182,25 +184,27 @@ public final class AppModel {
     /// Mac's own screen, or a monitor without DDC, they are left to macOS.
     private func brightnessKey(_ press: BrightnessKeys.Press, fine: Bool) -> Bool {
         guard press.down else {
-            defer { keepingKey = false }
-            return keepingKey
+            return keptKeys.remove(press.up) != nil
         }
         guard let screen = Self.screenUnderPointer(), let id = screen.displayID,
               monitors.contains(where: { $0.id == id && $0.hasDDC }),
               let level = brightness.step(id, up: press.up, fine: fine) else {
-            keepingKey = false
+            keptKeys.remove(press.up)
             return false
         }
         levels[id] = level
         overlay?.set(id, opacity: Brightness.dimOpacity(for: level))
         hud.show(level: level, on: screen)
-        keepingKey = true
+        keptKeys.insert(press.up)
         return true
     }
 
     private static func screenUnderPointer() -> NSScreen? {
-        let point = NSEvent.mouseLocation
-        return NSScreen.screens.first { NSMouseInRect(point, $0.frame, false) } ?? NSScreen.main
+        let screens = NSScreen.screens
+        if let index = Monitors.screenIndex(at: NSEvent.mouseLocation, in: screens.map(\.frame)) {
+            return screens[index]
+        }
+        return NSScreen.main
     }
 
     // MARK: Open at login
