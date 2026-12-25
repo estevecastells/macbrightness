@@ -43,6 +43,36 @@ public final class BrightnessKeys {
         return Press(up: key == brightnessUp, down: state == 0x0A, isRepeat: flags & 0x1 != 0)
     }
 
+    /// Whether a brightness key press with these modifier flags should be handled by
+    /// MacBrightness: `false` for normal steps (no Command/Control/Option/Shift), `true` for fine
+    /// steps (Option+Shift only), or `nil` when another modifier combination is held (such as
+    /// Option alone for Display Settings or Command for Display Mirroring) so macOS handles it.
+    public static func fineStep(for flags: CGEventFlags) -> Bool? {
+        let active = flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift])
+        if active.isEmpty { return false }
+        if active == [.maskAlternate, .maskShift] { return true }
+        return nil
+    }
+
+    /// Same modifier classification for AppKit `NSEvent.ModifierFlags` (used by `NX_SYSDEFINED`).
+    public static func fineStep(for flags: NSEvent.ModifierFlags) -> Bool? {
+        let active = flags.intersection([.command, .control, .option, .shift])
+        if active.isEmpty { return false }
+        if active == [.option, .shift] { return true }
+        return nil
+    }
+
+    /// Route a parsed brightness key event to `handler`. Key downs with unhandled modifier
+    /// combinations (`fine == nil`) pass through to macOS; key ups are always forwarded so a
+    /// previously consumed key down releases cleanly even if modifiers changed before release.
+    public func dispatch(_ press: Press, fine: Bool?) -> Bool {
+        if press.down {
+            guard let fine else { return false }
+            return handler(press, fine)
+        }
+        return handler(press, fine ?? false)
+    }
+
     /// Called on the main thread for every brightness key event, down and up, with whether Option
     /// and Shift were held. Return true to keep it from macOS.
     public var handler: (_ press: Press, _ fine: Bool) -> Bool = { _, _ in false }
@@ -52,12 +82,24 @@ public final class BrightnessKeys {
 
     public init() {}
 
-    public var isRunning: Bool { tap.map { CGEvent.tapIsEnabled(tap: $0) } ?? false }
+    deinit {
+        stop()
+    }
+
+    public var isRunning: Bool {
+        tap.map { CFMachPortIsValid($0) && CGEvent.tapIsEnabled(tap: $0) } ?? false
+    }
 
     /// Start listening. Fails without the Accessibility permission.
     @discardableResult
     public func start() -> Bool {
-        guard tap == nil else { return true }
+        if let tap {
+            if CFMachPortIsValid(tap) {
+                CGEvent.tapEnable(tap: tap, enable: true)
+                return isRunning
+            }
+            stop()
+        }
         // NX_SYSDEFINED, plus key downs and ups: some keyboards send the brightness keys as keys.
         let mask = (CGEventMask(1) << 14) | (CGEventMask(1) << CGEventType.keyDown.rawValue)
             | (CGEventMask(1) << CGEventType.keyUp.rawValue)
@@ -69,8 +111,11 @@ public final class BrightnessKeys {
         guard let tap = CGEvent.tapCreate(tap: .cghidEventTap, place: .headInsertEventTap, options: .defaultTap,
                                           eventsOfInterest: mask, callback: callback,
                                           userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return false }
+        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+            CFMachPortInvalidate(tap)
+            return false
+        }
         self.tap = tap
-        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
         self.source = source
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
@@ -78,8 +123,9 @@ public final class BrightnessKeys {
     }
 
     public func stop() {
-        if let tap { CGEvent.tapEnable(tap: tap, enable: false); CFMachPortInvalidate(tap) }
+        if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
+        if let tap { CFMachPortInvalidate(tap) }
         tap = nil
         source = nil
     }
@@ -87,7 +133,7 @@ public final class BrightnessKeys {
     private func received(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         // macOS turns a tap off when it is slow or the user turns input off; turn it back on.
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            if let tap, CFMachPortIsValid(tap) { CGEvent.tapEnable(tap: tap, enable: true) }
             return Unmanaged.passUnretained(event)
         }
         if type == .keyDown || type == .keyUp {
@@ -95,14 +141,15 @@ public final class BrightnessKeys {
             guard let up = Self.direction(keyCode: code) else { return Unmanaged.passUnretained(event) }
             let press = Press(up: up, down: type == .keyDown,
                               isRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0)
-            let fine = event.flags.contains([.maskAlternate, .maskShift])
-            return handler(press, fine) ? nil : Unmanaged.passUnretained(event)
+            let fine = Self.fineStep(for: event.flags)
+            return dispatch(press, fine: fine) ? nil : Unmanaged.passUnretained(event)
         }
-        guard let ns = NSEvent(cgEvent: event), ns.type == .systemDefined, ns.subtype.rawValue == 8 else {
+        guard type.rawValue == 14,
+              let ns = NSEvent(cgEvent: event), ns.type == .systemDefined, ns.subtype.rawValue == 8 else {
             return Unmanaged.passUnretained(event)
         }
         guard let press = Self.parse(data1: ns.data1) else { return Unmanaged.passUnretained(event) }
-        let fine = ns.modifierFlags.contains([.option, .shift])
-        return handler(press, fine) ? nil : Unmanaged.passUnretained(event)
+        let fine = Self.fineStep(for: ns.modifierFlags)
+        return dispatch(press, fine: fine) ? nil : Unmanaged.passUnretained(event)
     }
 }

@@ -1,6 +1,7 @@
 // Checks for the DDC messages, matching displays to their DDC channels, brightness steps and the
 // brightness keys: `swift run KitChecks`. Exits non-zero on failure. Touches no display.
 
+import AppKit
 import CoreGraphics
 import Foundation
 import MacBrightnessKit
@@ -131,6 +132,84 @@ do {
           "keys: macOS 27's brightness key codes")
     check(BrightnessKeys.direction(keyCode: 122) == nil && BrightnessKeys.direction(keyCode: 107) == nil,
           "keys: F1 and F14 as plain function keys are left alone")
+
+    // Modifier filtering: plain and Option+Shift are handled; system shortcuts pass through to macOS.
+    check(BrightnessKeys.fineStep(for: CGEventFlags()) == false, "keys: plain CGEvent is normal step")
+    check(BrightnessKeys.fineStep(for: [.maskAlphaShift, .maskSecondaryFn, .maskNumericPad]) == false,
+          "keys: Caps Lock, Fn, and NumericPad do not block normal brightness keys")
+    check(BrightnessKeys.fineStep(for: [.maskAlternate, .maskShift]) == true, "keys: Option+Shift CGEvent is fine step")
+    check(BrightnessKeys.fineStep(for: [.maskAlternate, .maskShift, .maskSecondaryFn, .maskAlphaShift]) == true,
+          "keys: Option+Shift with Fn and Caps Lock is fine step")
+    check(BrightnessKeys.fineStep(for: [.maskAlternate]) == nil,
+          "keys: Option+Brightness (Display Settings) passes through to macOS")
+    check(BrightnessKeys.fineStep(for: [.maskCommand]) == nil,
+          "keys: Command+Brightness (Display Mirroring) passes through to macOS")
+    check(BrightnessKeys.fineStep(for: [.maskControl]) == nil,
+          "keys: Control+Brightness passes through to macOS")
+    check(BrightnessKeys.fineStep(for: [.maskShift]) == nil,
+          "keys: Shift+Brightness passes through to macOS")
+    check(BrightnessKeys.fineStep(for: [.maskCommand, .maskAlternate, .maskShift]) == nil,
+          "keys: Command+Option+Shift+Brightness passes through to macOS")
+
+    check(BrightnessKeys.fineStep(for: NSEvent.ModifierFlags()) == false, "keys: plain NSEvent is normal step")
+    check(BrightnessKeys.fineStep(for: [.capsLock, .function, .numericPad]) == false,
+          "keys: Caps Lock, Fn, and NumericPad NSEvent flags do not block normal brightness keys")
+    check(BrightnessKeys.fineStep(for: [.option, .shift]) == true, "keys: Option+Shift NSEvent is fine step")
+    check(BrightnessKeys.fineStep(for: [.option]) == nil,
+          "keys: Option NSEvent passes through to macOS")
+    check(BrightnessKeys.fineStep(for: [.command]) == nil,
+          "keys: Command NSEvent passes through to macOS")
+    check(BrightnessKeys.fineStep(for: [.control]) == nil,
+          "keys: Control NSEvent passes through to macOS")
+    check(BrightnessKeys.fineStep(for: [.shift]) == nil,
+          "keys: Shift NSEvent passes through to macOS")
+
+    // Dispatching key-down vs key-up when modifiers change before release.
+    let keys = BrightnessKeys()
+    var calls: [(BrightnessKeys.Press, Bool)] = []
+    var kept: Set<Bool> = []
+    keys.handler = { press, fine in
+        calls.append((press, fine))
+        if press.down {
+            kept.insert(press.up)
+            return true
+        }
+        return kept.remove(press.up) != nil
+    }
+    let upDown = BrightnessKeys.Press(up: true, down: true, isRepeat: false)
+    let upRelease = BrightnessKeys.Press(up: true, down: false, isRepeat: false)
+    check(keys.dispatch(upDown, fine: BrightnessKeys.fineStep(for: CGEventFlags([.maskAlternate]))) == false,
+          "keys: Option+Brightness key down is not consumed")
+    check(calls.isEmpty, "keys: Option+Brightness key down does not invoke handler")
+    check(keys.dispatch(upDown, fine: BrightnessKeys.fineStep(for: CGEventFlags([.maskAlternate, .maskShift]))) == true,
+          "keys: Option+Shift+Brightness key down is consumed")
+    // User releases Shift while still holding Option, then releases Brightness Up: key up must still release cleanly.
+    check(keys.dispatch(upRelease, fine: BrightnessKeys.fineStep(for: CGEventFlags([.maskAlternate]))) == true,
+          "keys: key up still consumes matching kept press even if modifiers changed before release")
+    check(kept.isEmpty, "keys: kept press cleared after key up")
+    check(keys.dispatch(upRelease, fine: BrightnessKeys.fineStep(for: CGEventFlags())) == false,
+          "keys: unkept key up passes through to macOS")
+}
+
+// MARK: Screen lookup at display edges
+
+do {
+    let frames = [
+        CGRect(x: 0, y: 0, width: 1440, height: 900),
+        CGRect(x: 1440, y: 0, width: 2560, height: 1440),
+    ]
+    check(Monitors.screenIndex(at: CGPoint(x: 700, y: 400), in: frames) == 0, "screen: interior of first display")
+    check(Monitors.screenIndex(at: CGPoint(x: 2000, y: 700), in: frames) == 1, "screen: interior of second display")
+    check(Monitors.screenIndex(at: CGPoint(x: 1440, y: 500), in: frames) == 1,
+          "screen: shared border picks the display whose minX starts there")
+    check(Monitors.screenIndex(at: CGPoint(x: 4000, y: 500), in: frames) == 1,
+          "screen: outer right edge still hits the second display")
+    check(Monitors.screenIndex(at: CGPoint(x: 2000, y: 1440), in: frames) == 1,
+          "screen: outer top edge still hits the second display")
+    check(Monitors.screenIndex(at: CGPoint(x: 4000, y: 1440), in: frames) == 1,
+          "screen: outer top-right corner still hits the second display")
+    check(Monitors.screenIndex(at: CGPoint(x: 5000, y: 5000), in: frames) == nil,
+          "screen: point outside all displays returns nil")
 }
 
 print("\(passed) passed, \(failures) failed")
