@@ -10,9 +10,22 @@ public final class Brightness: @unchecked Sendable {
     public static let minLevel: Double = -0.85
     public static let maxLevel: Double = 1.0
 
+    /// One external display and its matched DDC transport, returned by a scan.
+    public struct ScanCandidate: Sendable {
+        public var display: Monitors.DisplayInfo
+        public var channel: (any DDCTransport)?
+        public var identityName: String?
+
+        public init(display: Monitors.DisplayInfo, channel: (any DDCTransport)?, identityName: String? = nil) {
+            self.display = display
+            self.channel = channel
+            self.identityName = identityName
+        }
+    }
+
     private struct Entry {
         var monitor: Monitor
-        var channel: DDC.Channel?
+        var channel: (any DDCTransport)?
         /// Last level read or set, `minLevel...maxLevel` (`0...1` is DDC, `< 0` adds software dim).
         var level: Double?
         var maximum: Int = 100
@@ -20,16 +33,40 @@ public final class Brightness: @unchecked Sendable {
         /// moving within the sub-zero overlay range.
         var lastDDC: Int?
         var pending: Int?
-        var sending = false
+        /// Token identifying the active `send` worker for this entry, or nil when idle.
+        var activeSender: UInt64?
         var revision: UInt64 = 0
     }
 
     private var entries: [CGDirectDisplayID: Entry] = [:]
     private var revision: UInt64 = 0
+    private var nextSender: UInt64 = 0
     private let lock = NSLock()
+    /// Serializes rescans so overlapping hotplug/wake/panel scans never race or overwrite newer state.
+    private let refreshQueue = DispatchQueue(label: "macbrightness.brightness.refresh")
     private let work = DispatchQueue(label: "macbrightness.brightness", attributes: .concurrent)
+    private let scan: @Sendable () -> [ScanCandidate]
+    private let emitLog: @Sendable (String) -> Void
 
-    public init() {}
+    public init() {
+        self.scan = { Self.defaultScan() }
+        self.emitLog = { Log.write($0) }
+    }
+
+    public init(scan: @escaping @Sendable () -> [ScanCandidate], log: @escaping @Sendable (String) -> Void = { Log.write($0) }) {
+        self.scan = scan
+        self.emitLog = log
+    }
+
+    private static func defaultScan() -> [ScanCandidate] {
+        let displays = Monitors.externalDisplays()
+        let channels = DDC.channels()
+        let pairs = Monitors.match(displays, channels.map(\.identity))
+        return displays.map { display in
+            let channel = pairs[display.id].map { channels[$0] }
+            return ScanCandidate(display: display, channel: channel, identityName: channel?.identity?.name)
+        }
+    }
 
     /// Clamp a level to `minLevel...maxLevel`, snapping sub-half-percent negative dust cleanly to 0
     /// so the UI never displays "0 %" while an invisible overlay remains active.
@@ -84,44 +121,61 @@ public final class Brightness: @unchecked Sendable {
     /// `names` are the names macOS shows for displays (NSScreen's), by display id.
     @discardableResult
     public func refresh(names: [CGDirectDisplayID: String] = [:]) -> [Monitor] {
-        let scanRevision = lock.withLock { revision }
-        let displays = Monitors.externalDisplays()
-        let channels = DDC.channels()
-        let pairs = Monitors.match(displays, channels.map(\.identity))
-        var scanned: [(Monitor, DDC.Channel?, (current: Int, max: Int)?)] = []
-        for display in displays {
-            let channel = pairs[display.id].map { channels[$0] }
-            let reading = channel?.read(DDC.brightness)
-            let name = names[display.id] ?? channel?.identity?.name ?? "Display"
-            let monitor = Monitor(id: display.id, name: name, hasDDC: reading != nil)
-            scanned.append((monitor, reading == nil ? nil : channel, reading))
-            log("monitor \(name) (\(display.id)): " + (reading.map { "brightness \($0.current) of \($0.max)" } ?? "no DDC answer"))
-        }
-        lock.withLock {
-            var found: [CGDirectDisplayID: Entry] = [:]
-            for (monitor, channel, reading) in scanned {
-                let previous = entries[monitor.id]
-                var entry = Entry(monitor: monitor, channel: channel)
-                if let reading {
-                    entry.maximum = reading.max
-                    if let previous, previous.revision > scanRevision {
-                        // A slider drag or key press landed while this scan was reading DDC: keep
-                        // the user's newer level and any in-flight write.
-                        entry.level = previous.level
-                        entry.lastDDC = previous.lastDDC
-                        entry.pending = previous.pending
-                        entry.sending = previous.sending
-                        entry.revision = previous.revision
-                    } else {
-                        entry.level = Self.resolvedLevel(hardwareCurrent: reading.current, hardwareMax: reading.max, previousLevel: previous?.level)
-                        entry.lastDDC = reading.current
-                    }
-                }
-                found[monitor.id] = entry
+        refreshQueue.sync {
+            let scanRevision = lock.withLock { revision }
+            let candidates = scan()
+            var scanned: [(Monitor, (any DDCTransport)?, (current: Int, max: Int)?)] = []
+            for candidate in candidates {
+                let display = candidate.display
+                let reading = candidate.channel?.read(DDC.brightness).flatMap { $0.max > 0 ? $0 : nil }
+                let name = names[display.id] ?? candidate.identityName ?? "Display"
+                let monitor = Monitor(id: display.id, name: name, hasDDC: reading != nil)
+                scanned.append((monitor, reading == nil ? nil : candidate.channel, reading))
+                emitLog("monitor \(name) (\(display.id)): " + (reading.map { "brightness \($0.current) of \($0.max)" } ?? "no DDC answer"))
             }
-            entries = found
+            let toStart: [(CGDirectDisplayID, UInt64)] = lock.withLock {
+                var found: [CGDirectDisplayID: Entry] = [:]
+                var toStart: [(CGDirectDisplayID, UInt64)] = []
+                for (monitor, channel, reading) in scanned {
+                    let previous = entries[monitor.id]
+                    var entry = Entry(monitor: monitor, channel: channel)
+                    if let reading {
+                        entry.maximum = reading.max
+                        if let previous,
+                           previous.revision > scanRevision || previous.activeSender != nil || previous.pending != nil {
+                            // A slider drag or key press landed while this scan was reading DDC, or
+                            // an earlier write is still in flight: keep the user's level and worker.
+                            entry.level = previous.level
+                            entry.activeSender = previous.activeSender
+                            entry.revision = previous.revision
+                            if let level = previous.level, previous.maximum != reading.max {
+                                let scaled = Int((Self.ddcFraction(for: level) * Double(reading.max)).rounded())
+                                entry.lastDDC = scaled
+                                entry.pending = scaled
+                            } else {
+                                entry.lastDDC = previous.lastDDC
+                                entry.pending = previous.pending
+                            }
+                            if entry.pending != nil, entry.activeSender == nil {
+                                nextSender &+= 1
+                                entry.activeSender = nextSender
+                                toStart.append((monitor.id, nextSender))
+                            }
+                        } else {
+                            entry.level = Self.resolvedLevel(hardwareCurrent: reading.current, hardwareMax: reading.max, previousLevel: previous?.level)
+                            entry.lastDDC = reading.current
+                        }
+                    }
+                    found[monitor.id] = entry
+                }
+                entries = found
+                return toStart
+            }
+            for (display, token) in toStart {
+                work.async { self.send(display, token: token) }
+            }
+            return monitors
         }
-        return monitors
     }
 
     public var monitors: [Monitor] {
@@ -138,23 +192,26 @@ public final class Brightness: @unchecked Sendable {
     @discardableResult
     public func set(_ display: CGDirectDisplayID, to level: Double) -> Double {
         let level = Self.clamp(level)
-        let start: Bool = lock.withLock {
-            guard var entry = entries[display], entry.channel != nil else { return false }
+        let startToken: UInt64? = lock.withLock {
+            guard var entry = entries[display], entry.channel != nil else { return nil }
             revision &+= 1
             entry.revision = revision
             entry.level = level
             let ddcValue = Int((Self.ddcFraction(for: level) * Double(entry.maximum)).rounded())
-            var start = false
+            var startToken: UInt64?
             if entry.lastDDC != ddcValue {
                 entry.lastDDC = ddcValue
                 entry.pending = ddcValue
-                start = !entry.sending
-                entry.sending = true
+                if entry.activeSender == nil {
+                    nextSender &+= 1
+                    entry.activeSender = nextSender
+                    startToken = nextSender
+                }
             }
             entries[display] = entry
-            return start
+            return startToken
         }
-        if start { work.async { self.send(display) } }
+        if let startToken { work.async { self.send(display, token: startToken) } }
         return level
     }
 
@@ -175,11 +232,13 @@ public final class Brightness: @unchecked Sendable {
         return clamp(next / n)
     }
 
-    private func send(_ display: CGDirectDisplayID) {
+    private func send(_ display: CGDirectDisplayID, token: UInt64) {
         while true {
-            let job: (DDC.Channel, Int)? = lock.withLock {
-                guard var entry = entries[display], let channel = entry.channel, let value = entry.pending else {
-                    entries[display]?.sending = false
+            let job: (any DDCTransport, Int)? = lock.withLock {
+                guard var entry = entries[display], entry.activeSender == token else { return nil }
+                guard let channel = entry.channel, let value = entry.pending else {
+                    entry.activeSender = nil
+                    entries[display] = entry
                     return nil
                 }
                 entry.pending = nil
@@ -187,13 +246,22 @@ public final class Brightness: @unchecked Sendable {
                 return (channel, value)
             }
             guard let (channel, value) = job else { return }
-            if !channel.write(DDC.brightness, value) { log("monitor \(display): couldn't send brightness \(value)") }
+            if !channel.write(DDC.brightness, value) {
+                emitLog("monitor \(display): couldn't send brightness \(value)")
+                lock.withLock {
+                    if var entry = entries[display], entry.activeSender == token,
+                       entry.pending == nil, entry.lastDDC == value {
+                        entry.lastDDC = nil
+                        entries[display] = entry
+                    }
+                }
+            }
         }
     }
 
     /// Whether a monitor change is still being sent.
     public var isBusy: Bool {
-        lock.withLock { entries.values.contains { $0.sending } }
+        lock.withLock { entries.values.contains { $0.activeSender != nil } }
     }
 
 }

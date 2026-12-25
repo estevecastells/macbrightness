@@ -29,6 +29,7 @@ public final class AppModel {
     private let isPreview: Bool
     private var observers: [NSObjectProtocol] = []
     private var rescanTask: Task<Void, Never>?
+    private var rescanGeneration: UInt64 = 0
     private var accessWatch: Task<Void, Never>?
     /// Whether the last brightness key down was kept from macOS, so its key up is too.
     private var keepingKey = false
@@ -70,17 +71,18 @@ public final class AppModel {
     /// Look for monitors again and read their brightness, off the main thread.
     public func rescan() {
         guard !isPreview else { return }
+        rescanGeneration &+= 1
+        let generation = rescanGeneration
         scanning = true
         let names = Self.screenNames()
         let brightness = brightness
         Task { [weak self] in
-            let (found, levels) = await Task.detached(priority: .userInitiated) {
-                let found = brightness.refresh(names: names)
-                var levels: [CGDirectDisplayID: Double] = [:]
-                for monitor in found { levels[monitor.id] = brightness.level(of: monitor.id) }
-                return (found, levels)
+            let found = await Task.detached(priority: .userInitiated) {
+                brightness.refresh(names: names)
             }.value
-            guard let self else { return }
+            guard let self, self.rescanGeneration == generation else { return }
+            var levels: [CGDirectDisplayID: Double] = [:]
+            for monitor in found { levels[monitor.id] = brightness.level(of: monitor.id) }
             self.monitors = found
             self.levels = levels
             self.overlay?.sync(levels: levels)
