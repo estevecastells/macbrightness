@@ -2,6 +2,13 @@ import CoreFoundation
 import Foundation
 import IOKit
 
+/// A transport capable of reading and writing VCP values for one display.
+/// `DDC.Channel` talks to a real monitor through IOAVService; tests can supply a stub.
+public protocol DDCTransport: AnyObject, Sendable {
+    func read(_ vcp: UInt8) -> (current: Int, max: Int)?
+    @discardableResult func write(_ vcp: UInt8, _ value: Int) -> Bool
+}
+
 /// DDC/CI, the protocol monitors take settings over, on Apple silicon: messages go through the
 /// display's IOAVService. Those functions are private IOKit symbols, looked up at run time so a
 /// macOS without them turns brightness control off instead of crashing.
@@ -90,15 +97,17 @@ public enum DDC {
     }
 
     /// One external monitor's DDC channel.
-    public final class Channel: @unchecked Sendable {
+    public final class Channel: DDCTransport, @unchecked Sendable {
         public let identity: Identity?
         fileprivate let service: CFTypeRef
         /// One message at a time on a bus: DDC/CI has no way to tell replies apart.
-        private let queue = DispatchQueue(label: "macbrightness.ddc")
+        /// Shared across rescans by IORegistry entry ID so reads never collide with in-flight writes.
+        private let queue: DispatchQueue
 
-        fileprivate init(service: CFTypeRef, identity: Identity?) {
+        fileprivate init(service: CFTypeRef, identity: Identity?, queue: DispatchQueue) {
             self.service = service
             self.identity = identity
+            self.queue = queue
         }
 
         /// Read a VCP code: current and maximum. Monitors drop messages now and then, so it tries
@@ -147,13 +156,32 @@ public enum DDC {
         }
     }
 
+    private static let busQueuesLock = NSLock()
+    private static var busQueues: [UInt64: DispatchQueue] = [:]
+
+    private static func busQueue(for entry: io_registry_entry_t) -> DispatchQueue {
+        var entryID: UInt64 = 0
+        guard IORegistryEntryGetRegistryEntryID(entry, &entryID) == KERN_SUCCESS else {
+            return DispatchQueue(label: "macbrightness.ddc")
+        }
+        return busQueuesLock.withLock {
+            if let existing = busQueues[entryID] { return existing }
+            let queue = DispatchQueue(label: "macbrightness.ddc.\(entryID)")
+            busQueues[entryID] = queue
+            return queue
+        }
+    }
+
     /// The external monitors' channels, each with the identity of the monitor it reaches.
     /// The registry lists a display's framebuffer (with the monitor's EDID attributes) right
     /// before the AV service that talks to it.
     public static func channels() -> [Channel] {
         guard let symbols else { return [] }
+        let root = IORegistryGetRootEntry(kIOMainPortDefault)
+        guard root != 0 else { return [] }
+        defer { IOObjectRelease(root) }
         var iterator: io_iterator_t = 0
-        guard IORegistryEntryCreateIterator(IORegistryGetRootEntry(kIOMainPortDefault), kIOServicePlane,
+        guard IORegistryEntryCreateIterator(root, kIOServicePlane,
                                             IOOptionBits(kIORegistryIterateRecursively), &iterator) == KERN_SUCCESS else { return [] }
         defer { IOObjectRelease(iterator) }
         var out: [Channel] = []
@@ -175,7 +203,7 @@ public enum DDC {
                 // The built-in screen's service is "Embedded": skip it, and forget its identity.
                 if property(entry, "Location") as? String == "External",
                    let service = symbols.create(kCFAllocatorDefault, entry)?.takeRetainedValue() {
-                    out.append(Channel(service: service, identity: lastIdentity))
+                    out.append(Channel(service: service, identity: lastIdentity, queue: busQueue(for: entry)))
                 }
                 lastIdentity = nil
             }
